@@ -1,0 +1,16 @@
+[
+  {
+    "name": "Spotify Audio Booster",
+    "description": "Boost Spotify volume from 0% to 1000% directly from Spotify's player bar. Requires the free open-source ProcessAudioBooster Windows companion app.",
+    "preview": "preview.svg",
+    "main": "audioBooster.js",
+    "readme": "README.md",
+    "authors": [
+      {
+        "name": "mrproiss1",
+        "url": "https://github.com/mrproiss1"
+      }
+    ],
+    "tags": ["audio", "volume", "booster", "windows"]
+  }
+]
