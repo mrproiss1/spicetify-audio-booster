@@ -12,9 +12,22 @@
 
     const API_BASE = "http://127.0.0.1:47891";
     const LATEST_RELEASE_API = "https://api.github.com/repos/mrproiss1/ProcessAudioBooster/releases/latest";
-    const FALLBACK_MSI_URL = "https://github.com/mrproiss1/ProcessAudioBooster/releases/latest/download/ProcessAudioBooster-1.1.1-x64.msi";
+    const FALLBACK_URLS = {
+        windows: "https://github.com/mrproiss1/ProcessAudioBooster/releases/latest/download/ProcessAudioBooster-1.2.0-x64.msi",
+        linux: "https://github.com/mrproiss1/ProcessAudioBooster/releases/latest/download/ProcessAudioBooster-1.2.0-linux-amd64.deb",
+        macos: "https://github.com/mrproiss1/ProcessAudioBooster/releases/latest/download/ProcessAudioBooster-1.2.0-macos.pkg",
+    };
     const STORAGE_MODE_KEY = "pab_replace_volume_bar";
     const STORAGE_LANG_KEY = "pab_language";
+
+    function detectOS() {
+        const ua = (navigator.userAgent || "").toLowerCase();
+        const plat = (navigator.platform || "").toLowerCase();
+        if (plat.includes("mac") || ua.includes("mac os")) return "macos";
+        if (plat.includes("linux") || ua.includes("linux")) return "linux";
+        return "windows";
+    }
+    const USER_OS = detectOS();
 
     const TRANSLATIONS = {
         en: {
@@ -961,21 +974,23 @@
 
     async function fetchLatestRelease() {
         if (latestReleaseInfo) return latestReleaseInfo;
+        const extForOs = USER_OS === "macos" ? ".pkg" : (USER_OS === "linux" ? ".deb" : ".msi");
+        const fallbackUrl = FALLBACK_URLS[USER_OS] || FALLBACK_URLS.windows;
         try {
             const res = await fetch(LATEST_RELEASE_API, { cache: "no-store" });
             if (!res.ok) throw new Error("HTTP " + res.status);
             const rel = await res.json();
-            const msiAsset = Array.isArray(rel.assets)
-                ? rel.assets.find((a) => a.name && a.name.toLowerCase().endsWith(".msi"))
+            const asset = Array.isArray(rel.assets)
+                ? rel.assets.find((a) => a.name && a.name.toLowerCase().endsWith(extForOs))
                 : null;
             latestReleaseInfo = {
                 version: String(rel.tag_name || "").replace(/^v/i, ""),
-                msiUrl: msiAsset ? msiAsset.browser_download_url : FALLBACK_MSI_URL,
+                downloadUrl: asset ? asset.browser_download_url : fallbackUrl,
             };
         } catch (_) {
             latestReleaseInfo = {
                 version: "",
-                msiUrl: FALLBACK_MSI_URL,
+                downloadUrl: fallbackUrl,
             };
         }
         return latestReleaseInfo;
@@ -997,7 +1012,7 @@
 
     async function triggerMsiDownload(isUpdate) {
         const info = await fetchLatestRelease();
-        const url = info.msiUrl || FALLBACK_MSI_URL;
+        const url = info.downloadUrl || FALLBACK_URLS[USER_OS] || FALLBACK_URLS.windows;
         const a = document.createElement("a");
         a.href = url;
         a.download = "";
