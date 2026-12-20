@@ -1,6 +1,6 @@
 // NAME: Spotify Audio Booster
 // AUTHOR: mrproiss1
-// DESCRIPTION: Boost Spotify desktop audio from 0% to 1000% via the ProcessAudioBooster Windows companion app.
+// DESCRIPTION: Boost Spotify desktop audio from 0% to 1000% via the ProcessAudioBooster companion app (Windows, Linux, macOS).
 
 (async function spotifyAudioBooster() {
     if (window.__pabInitialized) return;
@@ -783,6 +783,41 @@
     let updateChecked = false;
     let sendTimer = null;
     let pendingGain = null;
+    let gainRequestSeq = 0;
+    let offlinePollTimer = null;
+    let syncTimer = null;
+    let isInstallNoticeForUpdate = false;
+
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 2500) {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        try {
+            return await fetch(url, controller ? { ...options, signal: controller.signal } : options);
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
+    function cancelPendingGain() {
+        if (sendTimer) {
+            clearTimeout(sendTimer);
+            sendTimer = null;
+        }
+        pendingGain = null;
+    }
+
+    function scheduleOfflinePoll() {
+        if (offlinePollTimer) {
+            clearTimeout(offlinePollTimer);
+            offlinePollTimer = null;
+        }
+        if (isOnline) return;
+        const delay = isOpen ? 2500 : 10000;
+        offlinePollTimer = setTimeout(() => {
+            offlinePollTimer = null;
+            if (!isOnline) fetchStatus();
+        }, delay);
+    }
 
     // Popover UI
     const popover = document.createElement("div");
@@ -973,11 +1008,11 @@
     }
 
     async function fetchLatestRelease() {
-        if (latestReleaseInfo) return latestReleaseInfo;
+        if (latestReleaseInfo && latestReleaseInfo.version) return latestReleaseInfo;
         const extForOs = USER_OS === "macos" ? ".pkg" : (USER_OS === "linux" ? ".deb" : ".msi");
         const fallbackUrl = FALLBACK_URLS[USER_OS] || FALLBACK_URLS.windows;
         try {
-            const res = await fetch(LATEST_RELEASE_API, { cache: "no-store" });
+            const res = await fetchWithTimeout(LATEST_RELEASE_API, { cache: "no-store" }, 5000);
             if (!res.ok) throw new Error("HTTP " + res.status);
             const rel = await res.json();
             const asset = Array.isArray(rel.assets)
@@ -987,13 +1022,13 @@
                 version: String(rel.tag_name || "").replace(/^v/i, ""),
                 downloadUrl: asset ? asset.browser_download_url : fallbackUrl,
             };
+            return latestReleaseInfo;
         } catch (_) {
-            latestReleaseInfo = {
+            return {
                 version: "",
                 downloadUrl: fallbackUrl,
             };
         }
-        return latestReleaseInfo;
     }
 
     async function checkForAppUpdate() {
@@ -1007,10 +1042,15 @@
             updateBanner.style.display = "block";
         } else {
             updateBanner.style.display = "none";
+            if (isInstallNoticeForUpdate) {
+                downloadNotice.style.display = "none";
+                isInstallNoticeForUpdate = false;
+            }
         }
     }
 
     async function triggerMsiDownload(isUpdate) {
+        isInstallNoticeForUpdate = Boolean(isUpdate);
         const info = await fetchLatestRelease();
         const url = info.downloadUrl || FALLBACK_URLS[USER_OS] || FALLBACK_URLS.windows;
         const a = document.createElement("a");
@@ -1078,6 +1118,13 @@
     function applyStatus(data) {
         hasCheckedStatus = true;
         isOnline = true;
+        if (offlinePollTimer) {
+            clearTimeout(offlinePollTimer);
+            offlinePollTimer = null;
+        }
+        if (!isInstallNoticeForUpdate) {
+            downloadNotice.style.display = "none";
+        }
         isAttached = Boolean(data.attached);
         currentGain = Number(data.gain) || 0;
         if (currentGain > 0) {
@@ -1109,11 +1156,12 @@
         offlineEl.style.display = "block";
         updateInlineVisuals();
         syncDisplayMode();
+        scheduleOfflinePoll();
     }
 
     async function fetchStatus() {
         try {
-            const res = await fetch(`${API_BASE}/status`, { cache: "no-store" });
+            const res = await fetchWithTimeout(`${API_BASE}/status`, { cache: "no-store" }, 2500);
             if (!res.ok) throw new Error("HTTP " + res.status);
             const data = await res.json();
             applyStatus(data);
@@ -1122,16 +1170,31 @@
         }
     }
 
-    async function postGain(val) {
-        const clamped = Math.max(0, Math.min(1000, Math.round(Number(val) || 0)));
+    async function postEnabled(enabled) {
         try {
-            const res = await fetch(`${API_BASE}/gain?value=${clamped}`, { method: "POST" });
+            const res = await fetchWithTimeout(`${API_BASE}/enabled?value=${enabled ? 1 : 0}`, { method: "POST" }, 2500);
             if (res.ok) {
                 const data = await res.json();
                 applyStatus(data);
             }
         } catch (_) {
             showOffline();
+        }
+    }
+
+    async function postGain(val) {
+        const clamped = Math.max(0, Math.min(1000, Math.round(Number(val) || 0)));
+        const seq = ++gainRequestSeq;
+        try {
+            const res = await fetchWithTimeout(`${API_BASE}/gain?value=${clamped}`, { method: "POST" }, 2500);
+            if (res.ok) {
+                const data = await res.json();
+                if (seq === gainRequestSeq && pendingGain === null && !sendTimer) {
+                    applyStatus(data);
+                }
+            }
+        } catch (_) {
+            if (seq === gainRequestSeq) showOffline();
         }
     }
 
@@ -1168,6 +1231,15 @@
     });
 
     inlineMuteBtn.addEventListener("click", () => {
+        cancelPendingGain();
+        if (!boostEnabled) {
+            boostEnabled = true;
+            enableToggle.checked = true;
+            const target = Math.max(100, lastNonZeroGain);
+            setLocalGainPreview(target);
+            postEnabled(true).then(() => postGain(target));
+            return;
+        }
         const target = currentGain > 0 ? 0 : Math.max(100, lastNonZeroGain);
         setLocalGainPreview(target);
         postGain(target);
@@ -1184,30 +1256,37 @@
         scheduleGain(slider.value);
     });
 
+    input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            input.blur();
+        } else if (e.key === "Escape") {
+            e.stopPropagation();
+            cancelPendingGain();
+            input.value = String(currentGain);
+            input.blur();
+        }
+    });
+
     input.addEventListener("input", () => {
         if (input.value === "") return;
-        const clamped = Math.max(0, Math.min(1000, parseInt(input.value, 10) || 0));
+        const parsed = parseInt(input.value, 10);
+        if (Number.isNaN(parsed)) return;
+        const clamped = Math.max(0, Math.min(1000, parsed));
         setLocalGainPreview(clamped);
         scheduleGain(clamped);
     });
 
     input.addEventListener("blur", () => {
-        const clamped = Math.max(0, Math.min(1000, parseInt(input.value, 10) || 0));
+        cancelPendingGain();
+        const parsed = parseInt(input.value, 10);
+        const clamped = Number.isNaN(parsed) ? currentGain : Math.max(0, Math.min(1000, parsed));
         input.value = String(clamped);
         setLocalGainPreview(clamped);
         postGain(clamped);
     });
 
-    enableToggle.addEventListener("change", async () => {
-        try {
-            const res = await fetch(`${API_BASE}/enabled?value=${enableToggle.checked ? 1 : 0}`, { method: "POST" });
-            if (res.ok) {
-                const data = await res.json();
-                applyStatus(data);
-            }
-        } catch (_) {
-            showOffline();
-        }
+    enableToggle.addEventListener("change", () => {
+        postEnabled(enableToggle.checked);
     });
 
     nativeVolSlider.addEventListener("input", () => {
@@ -1267,9 +1346,22 @@
     });
 
     const observer = new MutationObserver(() => {
-        syncDisplayMode();
+        if (syncTimer) return;
+        syncTimer = setTimeout(() => {
+            syncTimer = null;
+            syncDisplayMode();
+        }, 100);
     });
     observer.observe(document.body, { childList: true, subtree: true });
+
+    try {
+        const playbackEvents = Spicetify.Platform?.PlaybackAPI?.getEvents?.();
+        playbackEvents?.addListener?.("volume", () => {
+            if (isOpen) syncNativeVolumeControl();
+        });
+    } catch (_) {
+        // Ignore if PlaybackAPI events are unavailable
+    }
 
     applyTranslations();
     syncNativeVolumeControl();
